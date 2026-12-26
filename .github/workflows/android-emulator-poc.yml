@@ -3,6 +3,10 @@ name: Android Signal emulator session
 # This workflow is manual-only.  The optional restore mode uses credentials
 # supplied exclusively as Actions secrets and never logs or persists them.
 on:
+  schedule:
+    # GitHub Actions supports a minimum five-minute cadence. This is a
+    # stateless watcher: it dispatches only after the previous session ends.
+    - cron: '*/5 * * * *'
   workflow_dispatch:
     inputs:
       run_minutes:
@@ -43,6 +47,11 @@ on:
         options:
           - direct-image
           - virtualscene
+      continuous_scheduler:
+        description: 'Internal: check the bounded seven-day continuous-session window without starting Android directly'
+        required: false
+        default: false
+        type: boolean
 
       deploy_worker:
         description: 'Deploy the encrypted Worker source only; do not start Android'
@@ -51,6 +60,7 @@ on:
         type: boolean
 
 permissions:
+  actions: write
   contents: read
 
 # Do not permit two emulator jobs to use the same Tunnel hostname at once.
@@ -59,8 +69,60 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  continuous-week-scheduler:
+    # On a cron tick (or a one-time manual kick), start the next session only
+    # after the preceding workflow_dispatch run has ended. The repository
+    # variable holds the epoch deadline; an absent/invalid value is a safe no-op.
+    if: ${{ github.event_name == 'schedule' || inputs.continuous_scheduler == true }}
+    name: Continue bounded seven-day sessions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CONTINUOUS_EMULATOR_UNTIL_EPOCH: ${{ vars.CONTINUOUS_EMULATOR_UNTIL_EPOCH }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Dispatch only an eligible next protected session
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          deadline="${CONTINUOUS_EMULATOR_UNTIL_EPOCH:-}"
+          if [[ ! "$deadline" =~ ^[0-9]{10,}$ ]]; then
+            echo 'Continuous-session window is not configured; no run dispatched.'
+            exit 0
+          fi
+          now="$(date +%s)"
+          session_seconds=$((270 * 60))
+          if (( now + session_seconds > deadline )); then
+            echo 'Continuous-session window is ending; no further full session dispatched.'
+            exit 0
+          fi
+          runs="$(curl --fail --silent --show-error \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H 'Accept: application/vnd.github+json' \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/android-emulator-poc.yml/runs?event=workflow_dispatch&per_page=100")"
+          active="$(python3 -c '
+import json,sys
+current=sys.argv[1]
+states={"queued","in_progress","pending","requested","waiting"}
+runs=json.load(sys.stdin).get("workflow_runs", [])
+print("yes" if any(str(r.get("id")) != current and r.get("status") in states for r in runs) else "no")
+' "$GITHUB_RUN_ID" <<<"$runs")"
+          if [[ "$active" == yes ]]; then
+            echo 'A protected emulator session is already queued or running.'
+            exit 0
+          fi
+          curl --fail --silent --show-error -X POST \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H 'Accept: application/vnd.github+json' \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            -H 'Content-Type: application/json' \
+            --data '{"ref":"main","inputs":{"run_minutes":"270","install_signal":"true","enable_stream":"true","sensitive_session":"true","automate_secure_backup_restore":"true","enable_qr_camera":"false","qr_camera_source":"direct-image","continuous_scheduler":"false","deploy_worker":"false"}}' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/android-emulator-poc.yml/dispatches"
+          echo 'Next protected emulator session dispatched.'
+
   deploy-private-worker:
-    if: ${{ inputs.deploy_worker == true }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.continuous_scheduler != true && inputs.deploy_worker == true }}
     name: Deploy encrypted stream-control Worker
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -93,7 +155,7 @@ jobs:
           command: deploy --config worker/wrangler.jsonc
 
   emulator-poc:
-    if: ${{ inputs.deploy_worker != true }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.continuous_scheduler != true && inputs.deploy_worker != true }}
     name: Boot minimal Android + optional Signal launch
     runs-on: ubuntu-latest
     timeout-minutes: 315
