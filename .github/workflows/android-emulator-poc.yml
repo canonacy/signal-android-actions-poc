@@ -101,13 +101,7 @@ jobs:
             -H 'Accept: application/vnd.github+json' \
             -H 'X-GitHub-Api-Version: 2022-11-28' \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/android-emulator-poc.yml/runs?event=workflow_dispatch&per_page=100")"
-          active="$(python3 -c '
-import json,sys
-current=sys.argv[1]
-states={"queued","in_progress","pending","requested","waiting"}
-runs=json.load(sys.stdin).get("workflow_runs", [])
-print("yes" if any(str(r.get("id")) != current and r.get("status") in states for r in runs) else "no")
-' "$GITHUB_RUN_ID" <<<"$runs")"
+          active="$(python3 -c 'import json,sys; current=sys.argv[1]; states={"queued","in_progress","pending","requested","waiting"}; runs=json.load(sys.stdin).get("workflow_runs", []); print("yes" if any(str(r.get("id")) != current and r.get("status") in states for r in runs) else "no")' "$GITHUB_RUN_ID" <<<"$runs")"
           if [[ "$active" == yes ]]; then
             echo 'A protected emulator session is already queued or running.'
             exit 0
