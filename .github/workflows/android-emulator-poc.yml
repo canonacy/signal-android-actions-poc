@@ -3,10 +3,6 @@ name: Android Signal emulator session
 # This workflow is manual-only.  The optional restore mode uses credentials
 # supplied exclusively as Actions secrets and never logs or persists them.
 on:
-  schedule:
-    # GitHub Actions supports a minimum five-minute cadence. This is a
-    # stateless watcher: it dispatches only after the previous session ends.
-    - cron: '*/5 * * * *'
   workflow_dispatch:
     inputs:
       run_minutes:
@@ -70,10 +66,9 @@ concurrency:
 
 jobs:
   continuous-week-scheduler:
-    # On a cron tick (or a one-time manual kick), start the next session only
-    # after the preceding workflow_dispatch run has ended. The repository
-    # variable holds the epoch deadline; an absent/invalid value is a safe no-op.
-    if: ${{ github.event_name == 'schedule' || inputs.continuous_scheduler == true }}
+    # A one-time recovery/kick path. Ordinary continuity is handled by the
+    # post-emulator handoff job below, not by best-effort cron scheduling.
+    if: ${{ inputs.continuous_scheduler == true }}
     name: Continue bounded seven-day sessions
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -318,3 +313,46 @@ jobs:
           path: artifacts/
           if-no-files-found: warn
           retention-days: 3
+
+  continue-bounded-session:
+    # Queue one successor while this workflow still owns the shared concurrency
+    # group. GitHub then starts it as soon as this completed session releases
+    # the group, avoiding cron delays and never overlapping emulator sessions.
+    name: Hand off to next bounded emulator session
+    needs: emulator-poc
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.continuous_scheduler != true && inputs.deploy_worker != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CONTINUOUS_EMULATOR_UNTIL_EPOCH: ${{ vars.CONTINUOUS_EMULATOR_UNTIL_EPOCH }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Queue only the remaining bounded session time
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          deadline="${CONTINUOUS_EMULATOR_UNTIL_EPOCH:-}"
+          if [[ ! "$deadline" =~ ^[0-9]{10,}$ ]]; then
+            echo 'Continuous-session window is not configured; no successor queued.'
+            exit 0
+          fi
+          now="$(date +%s)"
+          remaining_seconds=$((deadline - now))
+          if (( remaining_seconds < 5 * 60 )); then
+            echo 'Continuous-session window is ending; fewer than five minutes remain.'
+            exit 0
+          fi
+          run_minutes=$((remaining_seconds / 60))
+          if (( run_minutes > 270 )); then
+            run_minutes=270
+          fi
+          payload="$(printf '{"ref":"main","inputs":{"run_minutes":"%s","install_signal":"true","enable_stream":"true","sensitive_session":"true","automate_secure_backup_restore":"true","enable_qr_camera":"false","qr_camera_source":"direct-image","continuous_scheduler":"false","deploy_worker":"false"}}' "$run_minutes")"
+          curl --fail --silent --show-error -X POST \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H 'Accept: application/vnd.github+json' \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            -H 'Content-Type: application/json' \
+            --data "$payload" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/android-emulator-poc.yml/dispatches"
+          echo 'Next protected emulator session queued.'
+
