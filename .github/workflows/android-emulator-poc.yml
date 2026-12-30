@@ -105,7 +105,7 @@ jobs:
             echo 'A protected emulator session is already queued or running.'
             exit 0
           fi
-          payload="$(printf '{"ref":"main","inputs":{"run_minutes":"%s","install_signal":"true","enable_stream":"true","sensitive_session":"true","automate_secure_backup_restore":"true","enable_qr_camera":"false","qr_camera_source":"direct-image","continuous_scheduler":"false","deploy_worker":"false"}}' "$run_minutes")"
+          payload="$(printf '{"ref":"main","inputs":{"run_minutes":"%s","install_signal":"true","enable_stream":"true","sensitive_session":"true","automate_secure_backup_restore":"true","enable_qr_camera":"true","qr_camera_source":"direct-image","continuous_scheduler":"false","deploy_worker":"false"}}' "$run_minutes")"
           curl --fail --silent --show-error -X POST \
             -H "Authorization: Bearer $GITHUB_TOKEN" \
             -H 'Accept: application/vnd.github+json' \
@@ -160,7 +160,7 @@ jobs:
       ENABLE_STREAM: ${{ inputs.enable_stream }}
       SENSITIVE_SESSION: ${{ inputs.sensitive_session }}
       AUTOMATE_SECURE_BACKUP_RESTORE: ${{ inputs.automate_secure_backup_restore }}
-      ENABLE_QR_CAMERA: ${{ inputs.enable_qr_camera }}
+      ENABLE_QR_CAMERA: ${{ (inputs.enable_qr_camera || vars.CONTINUOUS_QR_CAMERA_ENABLED == 'true') }}
       QR_CAMERA_SOURCE: ${{ inputs.qr_camera_source }}
       DIRECT_CAMERA_FRAME: /tmp/signal-cli-camera.png
     steps:
@@ -240,7 +240,7 @@ jobs:
           bash scripts/prepare-display.sh
 
       - name: Prepare a harmless direct-camera QR before Android boots
-        if: ${{ inputs.enable_qr_camera && inputs.qr_camera_source == 'direct-image' }}
+        if: ${{ (inputs.enable_qr_camera || vars.CONTINUOUS_QR_CAMERA_ENABLED == 'true') && inputs.qr_camera_source == 'direct-image' }}
         run: bash scripts/prepare-direct-camera-test.sh
 
       - name: Install Cloudflare Tunnel client only if remote viewing was requested
@@ -252,7 +252,7 @@ jobs:
         run: bash scripts/install-signal-cli.sh
 
       - name: Install local Emulator gRPC client for the legacy virtual-scene camera
-        if: ${{ inputs.enable_qr_camera && inputs.qr_camera_source == 'virtualscene' }}
+        if: ${{ (inputs.enable_qr_camera || vars.CONTINUOUS_QR_CAMERA_ENABLED == 'true') && inputs.qr_camera_source == 'virtualscene' }}
         run: bash scripts/install-grpcurl.sh
 
       - name: Create, boot, inspect, and destroy the lightweight AVD
@@ -292,7 +292,7 @@ jobs:
           # direct-image is a full-frame Camera HAL source, not a QR on a 3D
           # wall. Its harmless initial PNG exists before boot and is verified
           # through Android's actual camera preview before any pairing run.
-          emulator-options: -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back ${{ inputs.enable_qr_camera && inputs.qr_camera_source == 'direct-image' && 'imagefile:/tmp/signal-cli-camera.png' || inputs.enable_qr_camera && 'virtualscene -grpc 8556' || 'none' }} -camera-front none
+          emulator-options: -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back ${{ (inputs.enable_qr_camera || vars.CONTINUOUS_QR_CAMERA_ENABLED == 'true') && inputs.qr_camera_source == 'direct-image' && 'imagefile:/tmp/signal-cli-camera.png' || (inputs.enable_qr_camera || vars.CONTINUOUS_QR_CAMERA_ENABLED == 'true') && 'virtualscene -grpc 8556' || 'none' }} -camera-front none
           script: bash scripts/emulator-session.sh
 
       - name: Record runner capacity after Android
@@ -346,7 +346,7 @@ jobs:
           if (( run_minutes > 270 )); then
             run_minutes=270
           fi
-          payload="$(printf '{"ref":"main","inputs":{"run_minutes":"%s","install_signal":"true","enable_stream":"true","sensitive_session":"true","automate_secure_backup_restore":"true","enable_qr_camera":"false","qr_camera_source":"direct-image","continuous_scheduler":"false","deploy_worker":"false"}}' "$run_minutes")"
+          payload="$(printf '{"ref":"main","inputs":{"run_minutes":"%s","install_signal":"true","enable_stream":"true","sensitive_session":"true","automate_secure_backup_restore":"true","enable_qr_camera":"true","qr_camera_source":"direct-image","continuous_scheduler":"false","deploy_worker":"false"}}' "$run_minutes")"
           curl --fail --silent --show-error -X POST \
             -H "Authorization: Bearer $GITHUB_TOKEN" \
             -H 'Accept: application/vnd.github+json' \
